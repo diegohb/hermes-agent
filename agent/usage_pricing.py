@@ -265,7 +265,24 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         "anthropic.claude-haiku-4-5": ("0.80", "4.00", "0.08", "1.00"),
         "amazon.nova-pro": ("0.80", "3.20"), "amazon.nova-lite": ("0.06", "0.24"), "amazon.nova-micro": ("0.035", "0.14"),
     }),
+    # MiniMax-M2.7: delisted from the current pricing page, so it keeps its
+    # 2026-04 snapshot row (no cache-read rate was published for it). The
+    # minimax-oauth OAuth route aliases onto this provider, so this row serves
+    # that route too.
     ("minimax", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
+    # MiniMax pay-as-you-go list prices, <=512k-input tier
+    # (https://platform.minimax.io/docs/pricing/overview, retrieved 2026-12-09).
+    # Cache hits bill at the published "Prompt caching Read" rate; MiniMax's
+    # automatic caching reports cache_creation as always 0 (cache writes bill
+    # as plain input), so no cache-write rate exists to encode. Context tiers
+    # are NOT modeled: M3 above 512k input costs more (0.60/2.40/0.12), and M4
+    # costs more above its tier, so requests above 512k are UNDER-billed by
+    # this flat row. Acceptable for now: compression.threshold_tokens (150000)
+    # clamps live requests well below 512k.
+    ("minimax", "https://platform.minimax.io/docs/pricing/overview", "minimax-pricing-2026-12", {
+        "minimax-m4": ("0.80", "3.10", "0.05"), "minimax-m3": ("0.30", "1.20", "0.06"),
+        "minimax-m3.1-flash": ("0.15", "0.60", "0.015"),
+    }),
     ("minimax-cn", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
     # Fireworks AI serverless (Standard tier) publishes a per-model cached_input
     # rate (→ cache_read) but no separate cache_write rate. Fast/turbo tiers are
@@ -437,9 +454,13 @@ def _first_nonzero(obj: Any, *paths: tuple[str, ...]) -> int:
 
 
 # Picker slugs → snapshot provider key ("openai-api" is the slug for direct
-# api.openai.com). Google and Fireworks are matched by name OR host below.
+# api.openai.com; "minimax-oauth" is the OAuth M-Plan route served from
+# https://api.minimax.io/anthropic, billed per token at the same published
+# rates as the "minimax" pay-as-you-go table). Google and Fireworks are
+# matched by name OR host below.
 _SNAPSHOT_PROVIDER_ALIASES = {
     "anthropic": "anthropic", "openai": "openai", "openai-api": "openai", "minimax": "minimax", "minimax-cn": "minimax-cn",
+    "minimax-oauth": "minimax",
 }
 # AI Studio and Vertex host the same Gemini models (the Vertex "google/" vendor
 # prefix is stripped with the rest of the path).

@@ -969,3 +969,90 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# MiniMax OAuth route cost attribution (minimax-oauth → minimax snapshot)
+# ---------------------------------------------------------------------------
+
+_MINIMAX_OAUTH_BASE_URL = "https://api.minimax.io/anthropic"
+
+
+@pytest.mark.parametrize(("model", "inp", "out", "cache_read"), [
+    ("MiniMax-M3", "0.30", "1.20", "0.06"),
+    ("MiniMax-M4", "0.80", "3.10", "0.05"),
+    ("MiniMax-M3.1-Flash", "0.15", "0.60", "0.015"),
+    # M2.7 predates the current pricing page: served from the 2026-04 row,
+    # which publishes no cache-read rate.
+    ("MiniMax-M2.7", "0.30", "1.20", None),
+])
+def test_minimax_oauth_route_resolves_and_prices(model, inp, out, cache_read):
+    """The minimax-oauth OAuth route (api.minimax.io/anthropic) must resolve to
+    the ``minimax`` official-docs snapshot — before the alias existed it fell
+    through to ``billing_mode="unknown"`` and every MiniMax session logged
+    ``estimated_cost_usd: 0.0``."""
+    route = resolve_billing_route(model, provider="minimax-oauth", base_url=_MINIMAX_OAUTH_BASE_URL)
+    assert route.billing_mode == "official_docs_snapshot"
+    assert route.provider == "minimax"
+    assert route.model == model
+
+    entry = get_pricing_entry(model, provider="minimax-oauth", base_url=_MINIMAX_OAUTH_BASE_URL)
+    assert entry is not None, model
+    assert entry.source == "official_docs_snapshot"
+    assert entry.input_cost_per_million == Decimal(inp), model
+    assert entry.output_cost_per_million == Decimal(out), model
+    assert entry.cache_read_cost_per_million == (Decimal(cache_read) if cache_read else None), model
+
+
+def test_minimax_oauth_route_estimates_a_cached_session():
+    """A realistic MiniMax session on the OAuth wire must produce a dollar
+    estimate, not ``unknown``/$0.00. MiniMax's Anthropic-compatible endpoint
+    reports Anthropic-shaped usage whose cache_read_input_tokens always carries
+    a constant +128 floor and whose cache_creation_input_tokens is always 0
+    (caching is automatic) — a pricing entry without a cache-read rate would
+    price every such session as ``unknown`` and store 0."""
+    usage = normalize_usage(
+        {
+            "input_tokens": 15234,
+            "output_tokens": 4811,
+            "cache_read_input_tokens": 136128,
+            "cache_creation_input_tokens": 0,
+        },
+        provider="minimax-oauth",
+        api_mode="anthropic_messages",
+    )
+    assert usage.cache_read_tokens == 136128
+
+    result = estimate_usage_cost(
+        "MiniMax-M3", usage, provider="minimax-oauth", base_url=_MINIMAX_OAUTH_BASE_URL,
+    )
+    assert result.status == "estimated"
+    assert result.source == "official_docs_snapshot"
+    entry = _OFFICIAL_DOCS_PRICING[("minimax", "minimax-m3")]
+    assert result.amount_usd == (
+        Decimal(15_234) * entry.input_cost_per_million
+        + Decimal(136_128) * entry.cache_read_cost_per_million
+        + Decimal(4_811) * entry.output_cost_per_million
+    ) / Decimal(1_000_000)
+    assert result.amount_usd > 0
+
+
+def test_minimax_and_minimax_cn_snapshot_rows_unchanged():
+    """The alias must not disturb the pre-existing ``minimax`` / ``minimax-cn``
+    behaviour: same billing modes, and the M2.7 row keeps its 2026-04
+    provenance (no cache rates) on every route that serves it."""
+    assert resolve_billing_route("minimax-m2.7", provider="minimax").billing_mode == "official_docs_snapshot"
+    cn_route = resolve_billing_route("minimax-m2.7", provider="minimax-cn")
+    assert cn_route.billing_mode == "official_docs_snapshot"
+    assert cn_route.provider == "minimax-cn"
+
+    entries = (
+        get_pricing_entry("minimax-m2.7", provider="minimax"),
+        get_pricing_entry("minimax-m2.7", provider="minimax-cn"),
+        get_pricing_entry("MiniMax-M2.7", provider="minimax-oauth", base_url=_MINIMAX_OAUTH_BASE_URL),
+    )
+    for entry in entries:
+        assert entry is not None
+        assert entry.pricing_version == "minimax-pricing-2026-04"
+        assert (entry.input_cost_per_million, entry.output_cost_per_million) == (Decimal("0.30"), Decimal("1.20"))
+        assert entry.cache_read_cost_per_million is None
