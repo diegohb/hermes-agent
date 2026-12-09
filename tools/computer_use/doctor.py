@@ -124,7 +124,7 @@ def _open_mcp(binary: str) -> subprocess.Popen:
                             text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=windows_hide_flags(),
                             env=_sanitized_cua_env())
 
-D
+
 def _no_display_hint() -> str:
     """Actionable remedy for a driver that never answered: name the seat that is missing.
 
