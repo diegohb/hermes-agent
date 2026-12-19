@@ -4,6 +4,7 @@
 import contextlib
 import json
 import logging
+import sqlite3
 import sys
 import threading
 import time
@@ -44,6 +45,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
+from cron.executions import get_execution
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
     _apply_continuity,
@@ -598,10 +600,10 @@ def _manual_run_completion(
     execution: Optional[dict[str, Any]] = None
     if execution_id:
         try:
-            from cron.executions import get_execution
-
             execution = get_execution(str(execution_id))
-        except Exception:  # health: the note falls back to the job record
+        except (sqlite3.Error, OSError):
+            # The ledger is unreadable/absent: the note falls back to the job record, which is
+            # worse but not wrong. Never let a storage hiccup fail the run's own summary.
             execution = None
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
