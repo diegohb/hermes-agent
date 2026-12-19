@@ -218,19 +218,55 @@ def _hand_off_primary_routed_run(job: dict[str, Any], extra_prompt: Optional[str
     })
 
 
-def _manual_run_delivery_note(deliver: str, refreshed: dict[str, Any]) -> str:
-    """Parenthetical delivery note for a manual run's summary; follows the refreshed record's
-    ``last_delivery_error`` so the summary never claims success over a failed delivery.
+def _manual_run_delivery_note(
+    deliver: str, refreshed: dict[str, Any], execution: Optional[dict[str, Any]] = None
+) -> str:
+    """Parenthetical delivery note for a manual run's summary.
 
-    Follows the refreshed job record (#83993): ``run_one_job`` writes ``last_delivery_error`` via
-    ``mark_job_run`` when the post-run delivery (telegram/discord/…) failed, and the summary must not claim
-    success over that record — the calling agent relays this line to the user. Local jobs never deliver; an
-    empty/missing error keeps the legacy wording byte-for-byte.
+    THE EXECUTION'S OWN OUTCOME IS THE AUTHORITY. The job record's
+    ``last_delivery_error`` is NOT, for a routed delivery, and reading it
+    alone produces two wrong summaries (both observed in production on a
+    satellite profile whose cron output is delivered by the primary
+    gateway's route):
+
+    1. STALE FAILURE. A routed delivery records ``status="delivery_queued"``,
+       and ``cron/jobs.py`` deliberately does NOT clear ``last_delivery_error``
+       in that case ("no send finished yet"). The summary then reports the
+       PREVIOUS run's error while the current delivery succeeds seconds
+       later. Measured: the summary was composed 1.2 s BEFORE the message
+       actually landed in the channel.
+    2. PHANTOM SUCCESS. A run that delivered NOTHING (empty stdout, so the
+       scheduler suppressed it) left ``last_delivery_error`` empty, so the
+       summary claimed "output was delivered there by the job itself" — for
+       a delivery that never happened.
+
+    The execution's ``delivery_outcome`` is per-run and cannot be stale:
+    ``delivered`` / ``suppressed`` / ``failed`` / ``queued``. Prefer it
+    whenever the row is available, and fall back to the job record only
+    when it is not (legacy jobs, pre-ledger runs).
+
+    Follows the refreshed job record (#83993) otherwise: a set
+    ``last_delivery_error`` means delivery FAILED with the error text
+    surfaced; an empty/missing error keeps the legacy wording byte-for-byte
+    (zero regression), and local jobs always say saved-locally.
     """
     # Falsy deliver ("", stored JSON null) is normalized to "local" at fire time -> saved
     # locally. Whitespace-only values fall through so the fire-time "no target" error surfaces.
     if not deliver or deliver == "local":
         return " (output saved locally only)"
+    outcome = str((execution or {}).get("delivery_outcome") or "").strip()
+    if outcome == "delivered":
+        return " (output was delivered there by the job itself)"
+    if outcome in ("suppressed", "suppressed_acked"):
+        # The run produced no notification by design (empty stdout / [SILENT]).
+        # Saying "delivered" here invents a message that was never sent.
+        return " (nothing was sent — the run produced no output)"
+    if outcome == "failed":
+        err = str((execution or {}).get("error") or "").strip()
+        if err:
+            return f" (⚠ delivery FAILED: {err[:200]})"
+    if outcome == "queued":
+        return " (output queued for delivery; completion unverified, do not resend)"
     err = str(refreshed.get("last_delivery_error") or "").strip()
     if not err:
         if refreshed.get("last_delivery_queued"):
@@ -557,11 +593,21 @@ def _manual_run_completion(
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
     refreshed = get_job(job_id) or {}
+    # The execution's own delivery_outcome is per-run and cannot be stale, unlike the job
+    # record's last_delivery_error (which a routed/queued delivery deliberately leaves alone).
+    execution: Optional[dict[str, Any]] = None
+    if execution_id:
+        try:
+            from cron.executions import get_execution
+
+            execution = get_execution(str(execution_id))
+        except Exception:  # noqa: BLE001 -- health: the note falls back to the job record
+            execution = None
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
         f"Result: {'ok' if res.get('success') else 'FAILED'}"
         + (f" — {res.get('error')}" if res.get("error") else ""),
-        f"Delivery target: {deliver}" + _manual_run_delivery_note(deliver, refreshed),
+        f"Delivery target: {deliver}" + _manual_run_delivery_note(deliver, refreshed, execution),
     ]
     if refreshed.get("next_run_at"):
         lines.append(f"Next scheduled run: {refreshed['next_run_at']}")
