@@ -601,7 +601,7 @@ def _manual_run_completion(
             from cron.executions import get_execution
 
             execution = get_execution(str(execution_id))
-        except Exception:  # noqa: BLE001 -- health: the note falls back to the job record
+        except Exception:  # health: the note falls back to the job record
             execution = None
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
