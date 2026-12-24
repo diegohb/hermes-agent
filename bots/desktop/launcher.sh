@@ -15,6 +15,13 @@
 # script exists to keep out.
 set -euo pipefail
 
+# Bounded X probes: coreutils `timeout` ships everywhere Hermes is installed, but a stripped
+# test PATH may lack it; fall back to an unbounded probe rather than failing to start the screen.
+_probe() {
+  if command -v timeout >/dev/null 2>&1; then timeout 5 "$@"; else "$@"; fi
+}
+export -f _probe 2>/dev/null || true
+
 : "${HERMES_BD_PROFILE:?}"      # profile name (display name in the VNC title)
 : "${HERMES_BD_DISPLAY_NUM:?}"  # allocated by runtime.py
 : "${HERMES_BD_SOCKET:?}"       # RFB unix socket path
@@ -280,11 +287,11 @@ trap 'kill "$XVNC_PID" 2>/dev/null || true' EXIT
 # `timeout` turns the block into a failed probe, so the loop retries and succeeds once the server
 # is up. 5s is generous for a probe; the loop's own budget is 100 x (5s + 0.1s) ≈ 8.5 minutes.
 for _ in $(seq 1 100); do
-  timeout 5 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break
+  _probe xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break
   kill -0 "$XVNC_PID" 2>/dev/null || { echo "Xvnc exited during startup" >&2; exit 1; }
   sleep 0.1
 done
-timeout 5 xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 || { echo "Xvnc did not become ready" >&2; exit 1; }
+_probe xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 || { echo "Xvnc did not become ready" >&2; exit 1; }
 
 setxkbmap -display "$DISPLAY" us 2>/dev/null || true   # RFB keysyms + xdotool assume a known layout
 xsetroot -display "$DISPLAY" -solid '#1c1f29' 2>/dev/null || true
@@ -347,7 +354,7 @@ dbus-run-session -- bash -c '
     > "$HERMES_BD_ENV_FILE.tmp" && mv -f "$HERMES_BD_ENV_FILE.tmp" "$HERMES_BD_ENV_FILE"
   xfsettingsd --sm-client-disable --daemon 2>/dev/null || true
   xfwm4 --compositor=off --sm-client-disable &
-  for _ in $(seq 1 50); do timeout 5 xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; done
+  for _ in $(seq 1 50); do _probe xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1 && break; sleep 0.1; done
   xfdesktop --sm-client-disable --disable-wm-check &
   exec xfce4-panel --sm-client-disable --disable-wm-check
 ' && rc=0 || rc=$?
